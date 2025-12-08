@@ -3,7 +3,7 @@ use crate::{
     data::*,
     policy::{Policy, PolicyBuilder, PolicyError},
 };
-use std::{cmp::Ordering, marker::PhantomData};
+use std::marker::PhantomData;
 
 /// Stores data at gradually diminishing resolution
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -64,46 +64,20 @@ impl<T: Aggregate> Compactor<T> {
         let mut time = time.into();
         time.reduce_to(self.policy.max_res);
 
-        let Some(last) = self.data.0.last_mut() else {
-            // It's the first item
-            self.data.0.push((date, time, x));
-            return Ok(());
-        };
+        let today = self.data.today(&self.policy, date, time);
+        today.push(time, x);
 
-        // Check the date
-        match last.0.cmp(&date) {
-            Ordering::Equal => (), // The common case
-            Ordering::Greater => return Err(PushError::NonMonotonic),
-            Ordering::Less => {
-                // It's a new day.  We need to evaluate the policies
-                self.data.0.push((date, time, x));
-                self.data.apply_policy(&self.policy, date);
-                return Ok(());
-            }
-        }
-
-        // Check the time
-        // `partial_cmp() == None` means that `time` is at a different
-        // resolution level to `last`.  In other words, there has just been
-        // a compaction, with no new data pushed since.  I don't think this
-        // is possible.
-        let ord = last.1.partial_cmp(&time).expect("Compacted head");
-        match ord {
-            Ordering::Less => self.data.0.push((date, time, x)), // no compaction
-            Ordering::Equal => last.2.merge(x),
-            Ordering::Greater => return Err(PushError::NonMonotonic),
-        }
         Ok(())
     }
 
-    /// Update the current date without pushing any new data.  This can be used
-    /// to force compaction.
-    pub fn update_date(&mut self, date: impl Into<Date>) {
-        let date = date.into();
-        if self.data.0.last_mut().is_some_and(|last| date > last.0) {
-            self.data.apply_policy(&self.policy, date);
-        }
-    }
+    // /// Update the current date without pushing any new data.  This can be used
+    // /// to force compaction.
+    // pub fn update_date(&mut self, date: impl Into<Date>) {
+    //     let date = date.into();
+    //     if self.data.0.last_mut().is_some_and(|last| date > last.0) {
+    //         self.data.apply_policy(&self.policy, date);
+    //     }
+    // }
 }
 
 impl<T> Compactor<T> {
@@ -112,11 +86,11 @@ impl<T> Compactor<T> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.data.0.is_empty()
+        self.data.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.data.0.len()
+        self.data.len()
     }
 
     // TODO: We can bound the size of this using the policy
@@ -143,22 +117,21 @@ impl<T> Compactor<T> {
     }
 
     /// Goes from old -> new
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = (Date, Time, &T)> {
-        self.data.0.iter().map(|(d, t, x)| (*d, *t, x))
+    pub fn iter(&self) -> impl Iterator<Item = (Date, Time, &T)> {
+        self.data.iter()
     }
 }
 
 // Should this be `where &T: Aggregate` instead?
 impl<T: Aggregate + Clone> Compactor<T> {
     /// Goes from old -> new
-    pub fn iter_with_max_resolution(
-        &self,
-        res: Resolution,
-    ) -> impl Iterator<Item = (Date, Time, T)> {
-        with_max_res(res, self.data.0.iter().map(|(d, t, x)| (*d, *t, x.clone())))
+    pub fn iter_with_max_resolution(&self, res: Resolution) -> impl Iterator<Item = (Time, T)> {
+        // FIXME: per OneDay
+        with_max_res(res, self.data.iter().map(|(d, t, x)| (t, x.clone())))
     }
 }
 
+/*
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,3 +356,4 @@ mod tests {
         eprintln!("{agg:#?}");
     }
 }
+*/

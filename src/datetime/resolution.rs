@@ -54,7 +54,7 @@ impl fmt::Display for Resolution {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Resolution::Day => f.write_str("day"),
-            Resolution::AmPm => f.write_str("AM/PM"),
+            Resolution::AmPm => f.write_str("12h"),
             Resolution::SixHour => f.write_str("6h"),
             Resolution::ThreeHour => f.write_str("3h"),
             Resolution::Hour => f.write_str("hour"),
@@ -78,26 +78,30 @@ impl fmt::Display for Resolution {
 
 impl Resolution {
     pub const fn width(self) -> std::time::Duration {
+        Duration::from_millis(self.milliseconds() as u64)
+    }
+
+    pub const fn milliseconds(self) -> u32 {
         match self {
-            Resolution::Day => Duration::from_secs(24 * 60 * 60),
-            Resolution::AmPm => Duration::from_secs(12 * 60 * 60),
-            Resolution::SixHour => Duration::from_secs(6 * 60 * 60),
-            Resolution::ThreeHour => Duration::from_secs(3 * 60 * 60),
-            Resolution::Hour => Duration::from_secs(60 * 60),
-            Resolution::ThirtyMinute => Duration::from_secs(30 * 60),
-            Resolution::FifteenMinute => Duration::from_secs(15 * 60),
-            Resolution::FiveMinute => Duration::from_secs(5 * 60),
-            Resolution::Minute => Duration::from_secs(60),
-            Resolution::ThirtySecond => Duration::from_secs(30),
-            Resolution::FifteenSecond => Duration::from_secs(15),
-            Resolution::FiveSecond => Duration::from_secs(5),
-            Resolution::Second => Duration::from_secs(1),
-            Resolution::FiveHundredMilli => Duration::from_millis(500),
-            Resolution::HundredMilli => Duration::from_millis(100),
-            Resolution::FiftyMilli => Duration::from_millis(50),
-            Resolution::TenMilli => Duration::from_millis(10),
-            Resolution::FiveMilli => Duration::from_millis(5),
-            Resolution::Millisecond => Duration::from_millis(1),
+            Resolution::Day => 24 * 60 * 60 * 1000,
+            Resolution::AmPm => 12 * 60 * 60 * 1000,
+            Resolution::SixHour => 6 * 60 * 60 * 1000,
+            Resolution::ThreeHour => 3 * 60 * 60 * 1000,
+            Resolution::Hour => 60 * 60 * 1000,
+            Resolution::ThirtyMinute => 30 * 60 * 1000,
+            Resolution::FifteenMinute => 15 * 60 * 1000,
+            Resolution::FiveMinute => 5 * 60 * 1000,
+            Resolution::Minute => 60 * 1000,
+            Resolution::ThirtySecond => 30 * 1000,
+            Resolution::FifteenSecond => 15 * 1000,
+            Resolution::FiveSecond => 5 * 1000,
+            Resolution::Second => 1_000,
+            Resolution::FiveHundredMilli => 500,
+            Resolution::HundredMilli => 100,
+            Resolution::FiftyMilli => 50,
+            Resolution::TenMilli => 10,
+            Resolution::FiveMilli => 5,
+            Resolution::Millisecond => 1,
         }
     }
 }
@@ -137,11 +141,7 @@ impl Div for Resolution {
     type Output = u32;
 
     fn div(self, rhs: Self) -> Self::Output {
-        let mut ret = 1;
-        for res in Resolution::range(rhs, self) {
-            ret *= res.subdivision() as u32;
-        }
-        ret
+        self.milliseconds() / rhs.milliseconds()
     }
 }
 
@@ -253,6 +253,23 @@ mod tests {
         assert_eq!(Resolution::Minute / Resolution::Second, 60);
         assert_eq!(Resolution::Hour / Resolution::Minute, 60);
         assert_eq!(Resolution::Day / Resolution::Hour, 24);
+
+        fn div2(num: Resolution, denom: Resolution) -> u32 {
+            if num > denom {
+                return 0;
+            }
+            let mut ret = 1;
+            for res in Resolution::range(denom, num) {
+                ret *= res.subdivision() as u32;
+            }
+            ret
+        }
+
+        for x in Resolution::variants() {
+            for y in Resolution::variants() {
+                assert_eq!(x / y, div2(x, y), "{x}/{y}");
+            }
+        }
     }
 
     #[test]

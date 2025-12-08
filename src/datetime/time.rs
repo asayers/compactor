@@ -49,12 +49,12 @@ use std::{fmt, num::NonZero};
 /// spanned by its children.  You can think of values of `Time` as paths into
 /// that tree, and the resolution is how deep into the tree the path goes.
 ///
-/// At maximum resolution, this type identifies a specific second within a year.
-/// You can think of it as a "second-of-year" type, but where the bit pattern
-/// is designed to go through all the commonly-used time units (week, half-hour,
-/// etc).  Lower-resolution variants are the same type, but with some number of
-/// lower bits unavailable.  In other words, the resolution is simply the number
-/// of available bits.
+/// At maximum resolution, this type identifies a specific millisecond within
+/// a day.  You can think of it as a "millisecond-of-day" type, but where the
+/// bit pattern is designed to go through all the commonly-used time units
+/// (5 seconds, quarter-hour, etc).  Lower-resolution variants are the same
+/// type, but with some number of lower bits unavailable.  In other words, the
+/// resolution is simply the number of available bits.
 ///
 /// ## How it's encoded
 ///
@@ -225,6 +225,27 @@ impl Time {
     // }
 }
 
+impl Time {
+    // fn to_dense_u32(self) -> u32 {}
+
+    // fn from_dense_u32(x: u32) -> Option<Self> {}
+
+    pub fn advance(self, n: u32) -> Self {
+        dbg!(self.0.trailing_zeros());
+        Time(
+            self.0
+                .checked_add(n.wrapping_shl(self.0.trailing_zeros() + 1))
+                .unwrap(),
+        )
+    }
+
+    pub fn enumerate(res: Resolution) -> impl Iterator<Item = Time> {
+        let n = Resolution::Day / res;
+        let midnight = Time::midnight(res);
+        (0..n).map(move |i| midnight.advance(i))
+    }
+}
+
 impl Default for Time {
     fn default() -> Self {
         Self::WHOLE_DAY
@@ -235,6 +256,10 @@ impl Time {
     /// Covers the whole day
     pub fn new() -> Self {
         Self::WHOLE_DAY
+    }
+
+    pub fn midnight(res: Resolution) -> Self {
+        Time(NonZero::new(1 << res.trailing_zeros()).unwrap())
     }
 }
 
@@ -681,5 +706,43 @@ mod tests {
             };
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn test_advance() {
+        for i in 0..24 {
+            let t = Time::new().with_hour(0);
+            assert_eq!(t.advance(i), Time::new().with_hour(i as u8));
+        }
+    }
+
+    #[test]
+    fn test_enumerate() {
+        assert_eq!(
+            Time::enumerate(Resolution::Day).collect::<Vec<_>>(),
+            vec![Time::new()]
+        );
+        assert_eq!(
+            Time::enumerate(Resolution::AmPm).collect::<Vec<_>>(),
+            vec![
+                Time::new().with_am_pm(AmPm::AM),
+                Time::new().with_am_pm(AmPm::PM),
+            ]
+        );
+        assert_eq!(
+            Time::enumerate(Resolution::SixHour).collect::<Vec<_>>(),
+            vec![
+                Time::new().with_time_of_day(SixHour::Night),
+                Time::new().with_time_of_day(SixHour::Morning),
+                Time::new().with_time_of_day(SixHour::Afternoon),
+                Time::new().with_time_of_day(SixHour::Evening),
+            ]
+        );
+        assert_eq!(
+            Time::enumerate(Resolution::Hour).collect::<Vec<_>>(),
+            (0..24)
+                .map(|i| Time::new().with_hour(i))
+                .collect::<Vec<_>>(),
+        );
     }
 }

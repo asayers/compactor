@@ -1,66 +1,158 @@
 use crate::{Aggregate, Date, Resolution, Time, policy::Policy};
 use core::fmt;
+use std::collections::BTreeMap;
 
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 // TODO: RLE the dates?
-pub(crate) struct CompactedData<T>(pub(crate) Vec<(Date, Time, T)>);
+pub(crate) struct CompactedData<T> {
+    pub historical: BTreeMap<Date, OneDay<T>>,
+    pub today: Option<(Date, OneDay<T>)>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct OneDay<T> {
+    start: Time,          // also encodes the resolution
+    data: Vec<Option<T>>, // dense in times after `start`
+}
+
+impl<T: Aggregate> OneDay<T> {
+    fn set_resolution(&mut self, res: Resolution) {
+        assert!(res <= self.resolution());
+        let new_len = self.data.len() / (res / self.resolution()) as usize;
+        eprintln!(
+            "{} -> {res}, {} -> {new_len}",
+            self.resolution(),
+            self.data.len(),
+        );
+        let old = std::mem::replace(
+            self,
+            OneDay {
+                start: self.start.with_res(res).unwrap(),
+                data: Vec::with_capacity(new_len),
+            },
+        );
+        for (t, x) in with_max_res(res, old.into_iter()) {
+            self.push(t, x)
+        }
+    }
+}
+
+impl<T> OneDay<T> {
+    fn resolution(&self) -> Resolution {
+        self.start.resolution()
+    }
+
+    fn end(&self) -> Time {
+        self.start.advance(self.data.len() as u32)
+    }
+
+    pub fn push(&mut self, time: Time, x: T) {
+        while time > self.end() {
+            self.data.push(None);
+        }
+        self.data.push(Some(x));
+    }
+
+    fn into_iter(self) -> impl Iterator<Item = (Time, T)> {
+        self.data
+            .into_iter()
+            .enumerate()
+            .map(move |(i, x)| (self.start.advance(i as u32), x))
+            .filter_map(|(t, x)| Some((t, x?)))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (Time, &T)> {
+        self.data
+            .iter()
+            .enumerate()
+            .map(move |(i, x)| (self.start.advance(i as u32), x))
+            .filter_map(|(t, x)| Some((t, x.as_ref()?)))
+    }
+}
 
 impl<T> Default for CompactedData<T> {
     fn default() -> Self {
-        Self(Default::default())
+        Self {
+            historical: Default::default(),
+            today: Default::default(),
+        }
     }
 }
 
 impl<T: fmt::Debug> fmt::Debug for CompactedData<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut map = f.debug_map();
-        for (date, time, x) in &self.0 {
-            map.entry(&format_args!("{date} {time}"), x);
+        for (date, xs) in &self.historical {
+            for (i, x) in xs.data.iter().enumerate() {
+                let time = xs.start.advance(i as u32);
+                map.entry(&format_args!("{date} {time}"), x);
+            }
+        }
+        if let Some((date, xs)) = &self.today {
+            for (i, x) in xs.data.iter().enumerate() {
+                let time = xs.start.advance(i as u32);
+                map.entry(&format_args!("{date} {time}"), x);
+            }
         }
         map.finish()
     }
 }
 
+impl<T> CompactedData<T> {
+    pub fn is_empty(&self) -> bool {
+        self.iter_days().all(|x| x.1.data.is_empty())
+    }
+
+    pub fn len(&self) -> usize {
+        self.iter_days().map(|x| x.1.data.len()).sum::<usize>()
+    }
+
+    fn iter_days(&self) -> impl DoubleEndedIterator<Item = (Date, &OneDay<T>)> {
+        self.historical
+            .iter()
+            .map(|x| (*x.0, x.1))
+            .chain(self.today.as_ref().map(|x| (x.0, &x.1)))
+    }
+
+    /// Goes from old -> new
+    pub fn iter(&self) -> impl Iterator<Item = (Date, Time, &T)> {
+        self.iter_days()
+            .flat_map(|(d, xs)| xs.iter().map(move |(t, x)| (d, t, x)))
+    }
+}
+
 impl<T: Aggregate> CompactedData<T> {
+    pub fn today(&mut self, policy: &Policy, date: Date, time: Time) -> &mut OneDay<T> {
+        if self.today.as_ref().map(|x| x.0) == Some(date) {
+            return self.today.as_mut().map(|x| &mut x.1).unwrap();
+        }
+        self.historical.extend(self.today.take());
+        self.apply_policy(policy, date);
+        &mut self
+            .today
+            .insert((
+                date,
+                OneDay {
+                    start: time,
+                    data: vec![],
+                },
+            ))
+            .1
+    }
+
     /// Remove data on days up to and including `up_to`
     fn discard(&mut self, up_to: Date) {
-        let remove = self
-            .0
-            .iter()
-            .position(|x| x.0 > up_to)
-            .unwrap_or(self.0.len());
-        self.0.drain(..remove);
+        self.historical.retain(|date, _| *date > up_to)
+        // self.historical = self.historical.split_off(up_to + 1);
     }
 
     /// Compact data on days up to and including `up_to`, reducing the
     /// resolution to (at most) `res`
     fn compact(&mut self, up_to: Date, res: Resolution) {
-        let mut start = None;
-        let mut end = None;
-        for (i, x) in self.0.iter().enumerate() {
-            if x.1.resolution() <= res {
-                // Already compacted - skip
-                continue;
-            }
-            if x.0 > up_to {
-                // Out of range
-                break;
-            }
-            start = start.or(Some(i));
-            end = Some(i);
-        }
-        let Some((start, end)) = start.zip(end) else {
-            return;
-        };
-        let merged = with_max_res(res, self.0.splice(start..=end, [])).collect::<Vec<_>>();
-        self.0.splice(start..start, merged);
-
-        // Sanity check:
-        for (date, time, _) in &self.0 {
-            if *date <= up_to {
-                assert!(time.resolution() <= res);
-            }
+        for (_, xs) in self.historical.range_mut(..=up_to) {
+            xs.set_resolution(res);
         }
     }
 
@@ -90,49 +182,23 @@ impl<T: Aggregate> CompactedData<T> {
     }
 }
 
+/// Assumes all items are for the same date
 pub(crate) fn with_max_res<T: Aggregate>(
     res: Resolution,
-    xs: impl Iterator<Item = (Date, Time, T)>,
-) -> impl Iterator<Item = (Date, Time, T)> {
-    let mut cur: Option<(Date, Time, T)> = None;
+    xs: impl Iterator<Item = (Time, T)>,
+) -> impl Iterator<Item = (Time, T)> {
+    let mut cur: Option<(Time, T)> = None;
     xs.map(Some).chain([None]).filter_map(move |x| match x {
-        Some((date, mut time, x)) => {
+        Some((mut time, x)) => {
             time.reduce_to(res);
             if let Some(cur) = &mut cur {
-                if cur.0 == date && cur.1 == time {
-                    cur.2.merge(x);
+                if cur.0 == time {
+                    cur.1.merge(x);
                     return None;
                 }
             }
-            cur.replace((date, time, x))
+            cur.replace((time, x))
         }
         None => cur.take(),
     })
 }
-
-/*
-struct Replacement<T>(std::rc::Rc<std::cell::Cell<Option<I>>>);
-impl<T> IntoIterator for Replacement<T> {
-    type Item = T;
-    type IntoIter = std::vec::IntoIter<T>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.take().unwrap().into_iter()
-    }
-}
-struct BetterSplice<I>(std::vec::Splice<Replacement<I>>);
-
-impl<T> BetterSplice<T> {
-    fn finish(self, xs: impl IntoIterator<Item = T>) {}
-}
-
-fn vec_splice() {
-        let replacement = Replacement(std::rc::Rc::new(std::cell::Cell::new(None)));
-        let mut iter = self
-            .0
-            .splice(start..=end, Replacement(replacement.0.clone()));
-        let xs = vec![];
-        while let Some(x) = iter.next() {}
-        replacement.0.set(Some(xs));
-        std::mem::drop(iter);
-}
-*/
