@@ -226,9 +226,30 @@ impl Time {
 }
 
 impl Time {
-    // fn to_dense_u32(self) -> u32 {}
+    fn to_dense_u32(self) -> u32 {
+        let mut acc = 0;
+        for res in Resolution::range(self.resolution(), Resolution::Day) {
+            let bits = get_res_bits(self.0.get(), res);
+            acc *= res.subdivision() as u32;
+            acc += bits;
+        }
+        acc
+    }
 
-    // fn from_dense_u32(x: u32) -> Option<Self> {}
+    fn from_dense_u32(mut x: u32, res: Resolution) -> Option<Self> {
+        // if x >= Resolution::Day / res {
+        //     return None;
+        // }
+        // let mut acc = 0;
+        // let mut shift = 0;
+        // for (i, (width, radix)) in DIGITS.iter().enumerate() {
+        //     let digit = x % radix;
+        //     x /= radix;
+        //     acc |= (digit as u32) << shift;
+        //     shift += width;
+        // }
+        Some(Time::from_bits(acc, res))
+    }
 
     pub fn advance(self, n: u32) -> Self {
         dbg!(self.0.trailing_zeros());
@@ -315,6 +336,13 @@ fn set_res_bits(bits: &mut u32, res: Resolution, x: &mut u32) {
     let subdivision = res.subdivision() as u32;
     *bits |= (*x % subdivision) << (res.trailing_zeros() + 1);
     *x /= subdivision;
+}
+
+fn get_res_bits(bits: u32, res: Resolution) -> u32 {
+    let to = 32 - res.trailing_zeros() - 1;
+    let x = bits >> to & ((1 << res.n_bits()) - 1);
+    assert!(x < res.subdivision() as u32);
+    x
 }
 
 impl Time {
